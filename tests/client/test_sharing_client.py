@@ -109,6 +109,42 @@ async def test_create_public_link_payload(sharing_client, mocker):
     assert "shareWith" not in call.kwargs["data"]
 
 
+async def test_create_public_link_sends_password(sharing_client, mocker):
+    """A password goes into the form payload; none is sent when omitted."""
+    sharing_client._client.request.return_value = _ok_share_response(
+        mocker, share_id=9, url="https://nc.example.com/s/pw"
+    )
+
+    await sharing_client.create_public_link(path="/doc.pdf", password="s3cret-pw")
+    assert sharing_client._client.request.call_args.kwargs["data"]["password"] == (
+        "s3cret-pw"
+    )
+
+    await sharing_client.create_public_link(path="/doc.pdf")
+    assert "password" not in sharing_client._client.request.call_args.kwargs["data"]
+
+
+async def test_list_public_links_keeps_only_share_type_3(sharing_client, mocker):
+    """OCS returns every share of the user; only link shares are kept."""
+    response = mocker.Mock()
+    response.raise_for_status = mocker.Mock()
+    response.json.return_value = {
+        "ocs": {
+            "meta": {"statuscode": 200, "message": "OK"},
+            "data": [
+                {"id": 1, "share_type": 0, "path": "/a"},
+                {"id": 2, "share_type": 3, "path": "/b", "url": "https://x/s/t"},
+                {"id": 3, "share_type": "3", "path": "/c"},
+            ],
+        }
+    }
+    sharing_client._client.request.return_value = response
+
+    links = await sharing_client.list_public_links()
+
+    assert [link["id"] for link in links] == [2, 3]
+
+
 async def test_create_public_link_omits_expire_date_when_none(sharing_client, mocker):
     """When no expiry is given, expireDate must be absent from the payload."""
     sharing_client._client.request.return_value = _ok_share_response(

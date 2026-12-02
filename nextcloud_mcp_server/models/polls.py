@@ -511,3 +511,20 @@ class ConfirmPollOptionResponse(BaseResponse):
         description="False when the option already had the requested state"
     )
     url: str | None = _url_field()
+
+
+class PollPublicLinkResponse(BaseResponse):
+    """Response model carrying the anonymous public link of a poll."""
+
+    poll_id: int = Field(description="Poll ID")
+    public_url: str | None = Field(
+        default=None,
+        description=(
+            "Anyone holding this URL can open the poll and vote. None when the "
+            "poll has no public link (and none was created)"
+        ),
+    )
+    token: str | None = Field(default=None, description="Share token in the URL")
+    created: bool = Field(
+        default=False, description="True if this call created the public link"
+    )

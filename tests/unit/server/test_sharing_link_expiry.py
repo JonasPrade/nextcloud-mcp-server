@@ -103,3 +103,26 @@ def test_build_link_response_raises_on_missing_url(share_data):
     """
     with pytest.raises(ToolError, match="no url"):
         _build_link_response("/f.png", share_data, "2026-06-02T12:30:00Z")
+
+
+def test_public_link_model_hides_password_and_flags_protection():
+    """The listing exposes whether a password is set, never the hash itself."""
+    from nextcloud_mcp_server.models import PublicLink
+
+    link = PublicLink.from_api(
+        {
+            "id": "7",
+            "path": "/Docs",
+            "item_type": "folder",
+            "url": "https://nc.example.com/s/abc",
+            "token": "abc",
+            "permissions": 1,
+            "expiration": "2026-12-31 00:00:00",
+            "password": "$2y$hash",
+        }
+    )
+
+    assert link.share_id == 7
+    assert link.has_password is True
+    assert "hash" not in link.model_dump_json()
+    assert PublicLink.from_api({"id": 8, "path": "/x"}).has_password is False

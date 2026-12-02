@@ -13,6 +13,7 @@ Enable with `--enable-app polls`. Reading needs the `polls.read` scope, writing 
 | `nc_polls_get_options` | Get the options of a poll in poll order; date options carry `start` and `end` in the poll's timezone |
 | `nc_polls_get_results` | Get the tally: per option the yes/maybe/no counts and voter names, sorted by most "yes", then most "maybe" |
 | `nc_polls_get_comments` | Get the comments on a poll, oldest first |
+| `nc_polls_get_public_link` | Get the public link (anyone with the URL can vote) of a poll you own; `public_url` is `null` if there is none |
 
 ### Write tools (`polls.write`)
 
@@ -26,8 +27,9 @@ Enable with `--enable-app polls`. Reading needs the `polls.read` scope, writing 
 | `nc_polls_add_comment` | Comment on a poll, optionally confidential (visible only to the owner and the author) |
 | `nc_polls_confirm_option` | Mark an option as the confirmed outcome, or withdraw that (`confirmed: false`) |
 | `nc_polls_close_poll` / `nc_polls_reopen_poll` | Close a poll for voting, or reopen it (reopening removes the deadline) |
+| `nc_polls_create_public_link` | Create the public link of a poll, or return the existing one. Notifies nobody; revoking it is done in the Polls app |
 
-Deleting and archiving polls, options or comments, and sharing a poll (which notifies the invited people) are deliberately not exposed. A newly created `private` poll is therefore only visible to its owner until it is shared in the Polls app; an `open` poll is visible to every user of the instance.
+Deleting and archiving polls, options or comments, and sharing a poll with named people (which notifies them) are deliberately not exposed; only the anonymous public link is. A newly created `private` poll is therefore only visible to its owner until it is shared in the Polls app; an `open` poll is visible to every user of the instance.
 
 ## Links
 
