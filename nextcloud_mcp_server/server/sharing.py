@@ -10,7 +10,11 @@ from mcp.types import ToolAnnotations
 from nextcloud_mcp_server.auth import require_scopes
 from nextcloud_mcp_server.client.sharing import PublicLinkRecipientError
 from nextcloud_mcp_server.context import get_client
-from nextcloud_mcp_server.models import PublicDownloadLinkResponse
+from nextcloud_mcp_server.models import (
+    ListPublicLinksResponse,
+    PublicDownloadLinkResponse,
+    PublicLink,
+)
 from nextcloud_mcp_server.observability.metrics import instrument_tool
 from nextcloud_mcp_server.serialization import compact_json_dumps
 
@@ -169,8 +173,9 @@ def configure_sharing_tools(mcp: MCPServer):
         path: str,
         ctx: Context,
         expires_in_minutes: int = 30,
+        password: str | None = None,
     ) -> PublicDownloadLinkResponse:
-        """Create a short-lived, read-only public download link for a file.
+        """Create a short-lived, read-only public link for a file or folder.
 
         Use this for binary files (especially images) the client needs as bytes
         rather than as text: ``nc_webdav_read_file`` base64s anything it cannot
@@ -191,7 +196,11 @@ def configure_sharing_tools(mcp: MCPServer):
             expires_in_minutes: How long the link should remain valid, in
                 minutes (default: 30). Must be positive — this tool only
                 creates short-lived links, never a permanent one. See the
-                expiry caveat below.
+                expiry caveat below. Use 1440 per day, e.g. 10080 for a week.
+            password: Optional password visitors must enter before they can
+                open the link. Recommended whenever the content is not meant
+                for anyone who happens to get the URL. Pass it on to the
+                recipient through a different channel than the link.
 
         Expiry caveat:
             Nextcloud enforces public-link expiry at **date granularity**, not
@@ -220,8 +229,35 @@ def configure_sharing_tools(mcp: MCPServer):
             path=path,
             permissions=1,
             expire_date=expire_date,
+            password=password,
         )
         return _build_link_response(path, share_data, expires_at)
+
+    @mcp.tool(
+        title="List Public Links",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
+    )
+    @require_scopes("sharing.write")
+    @instrument_tool
+    async def nc_share_list_public_links(
+        ctx: Context, path: str | None = None
+    ) -> ListPublicLinksResponse:
+        """List the public links (anyone-with-the-URL shares) you created.
+
+        Shows for each link the URL, expiry and whether it is password-protected,
+        so forgotten links can be found and revoked with ``nc_share_delete``.
+
+        Args:
+            path: Optional path to list only the links of one file/folder
+        """
+        client = await get_client(ctx)
+        shares = await client.sharing.list_public_links(path=path)
+        links = sorted(
+            (PublicLink.from_api(share) for share in shares),
+            key=lambda link: link.share_id,
+            reverse=True,
+        )
+        return ListPublicLinksResponse(results=links, total_count=len(links))
 
     @mcp.tool(
         title="Delete Share",
@@ -235,6 +271,7 @@ def configure_sharing_tools(mcp: MCPServer):
         """Delete a share by its ID.
 
         Remove a share that you created. You must be the owner of the share.
+        This also revokes a public link: the URL stops working immediately.
 
         Args:
             share_id: The ID of the share to delete

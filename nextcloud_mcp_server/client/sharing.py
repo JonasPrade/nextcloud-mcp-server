@@ -195,6 +195,7 @@ class SharingClient(BaseNextcloudClient):
         path: str,
         permissions: int = 1,
         expire_date: str | None = None,
+        password: str | None = None,
     ) -> dict[str, Any]:
         """Create a public link share (``shareType=3``) for a file or folder.
 
@@ -209,6 +210,9 @@ class SharingClient(BaseNextcloudClient):
             expire_date: Optional expiry as ``YYYY-MM-DD``. Nextcloud enforces
                 public-link expiry at date granularity — the link expires at
                 midnight (start of this date) in the owner's timezone.
+            password: Optional password the visitor must enter. It is sent as
+                the ``password`` form field and never logged; Nextcloud answers
+                with a hash only, so the response cannot leak it back.
 
         Returns:
             Share data including the public ``url`` and ``token``
@@ -224,6 +228,8 @@ class SharingClient(BaseNextcloudClient):
         }
         if expire_date is not None:
             data["expireDate"] = expire_date
+        if password:
+            data["password"] = password
 
         response = await self._make_request(
             "POST",
@@ -244,11 +250,13 @@ class SharingClient(BaseNextcloudClient):
             )
 
         logger.info(
-            "Created public link %s: %s (permissions=%s, expire_date=%s)",
+            "Created public link %s: %s (permissions=%s, expire_date=%s, "
+            "password_protected=%s)",
             share_data["id"],
             path,
             permissions,
             expire_date,
+            bool(password),
         )
         return share_data
 
@@ -331,6 +339,25 @@ class SharingClient(BaseNextcloudClient):
         if isinstance(shares_data, dict):
             return [shares_data]
         return shares_data if shares_data else []
+
+    async def list_public_links(self, path: str | None = None) -> list[dict[str, Any]]:
+        """List the public links (``shareType=3``) the user has created.
+
+        OCS has no server-side filter on share type for this route, so the
+        user's shares are fetched and narrowed here.
+
+        Args:
+            path: Optional path to restrict the listing to one file/folder.
+
+        Raises:
+            HTTPStatusError: If the request fails
+        """
+        shares = await self.list_shares(path=path)
+        return [
+            share
+            for share in shares
+            if str(share.get("share_type")) == str(int(ShareType.PUBLIC_LINK))
+        ]
 
     async def update_share(
         self, share_id: int, permissions: int | None = None
