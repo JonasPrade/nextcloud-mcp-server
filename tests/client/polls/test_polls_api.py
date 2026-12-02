@@ -368,6 +368,20 @@ def test_tally_keeps_options_without_votes():
             "options",
         ),
         (
+            lambda c: c.update_option(5, timestamp=SLOT_SUMMER, duration=5400),
+            "PUT",
+            "/option/5",
+            {"timestamp": SLOT_SUMMER, "duration": 5400},
+            "option",
+        ),
+        (
+            lambda c: c.update_option(5, text="Neu"),
+            "PUT",
+            "/option/5",
+            {"text": "Neu"},
+            "option",
+        ),
+        (
             lambda c: c.add_comment(7, "Hallo"),
             "POST",
             "/poll/7/comment",
@@ -459,3 +473,51 @@ def test_iso_duration(seconds, use_days, expected):
 def test_iso_duration_rejects_negative():
     with pytest.raises(ValueError, match="negative"):
         iso_duration(-1)
+
+
+@pytest.mark.parametrize(
+    ("call", "path"),
+    [
+        (lambda c: c.delete_option(5), "/option/5"),
+        (lambda c: c.delete_poll(7), "/poll/7"),
+    ],
+)
+async def test_deletes_use_delete_without_a_body(mocker, call, path):
+    """Both deletes are bodyless DELETEs on the documented routes."""
+    client, mock_make_request = _client(mocker, _ocs({"option": {"id": 5}}))
+
+    await call(client)
+
+    assert mock_make_request.call_args.args == ("DELETE", f"{API}{path}")
+    assert "json" not in mock_make_request.call_args.kwargs
+
+
+async def test_delete_poll_accepts_an_empty_answer(mocker):
+    """Polls answers a poll delete with an empty ``data``."""
+    client, _ = _client(mocker, _ocs([]))
+
+    assert await client.delete_poll(7) is None
+    assert await client.delete_option(5) is None
+
+
+async def test_update_option_needs_something_to_change(mocker):
+    client, mock_make_request = _client(mocker, _ocs({}))
+
+    with pytest.raises(ValueError, match="nothing to change"):
+        await client.update_option(5)
+
+    mock_make_request.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_id", [0, -3, True])
+async def test_option_and_poll_writes_validate_ids(mocker, bad_id):
+    client, mock_make_request = _client(mocker, _ocs({}))
+
+    with pytest.raises(ValueError, match="Option ID"):
+        await client.delete_option(bad_id)
+    with pytest.raises(ValueError, match="Option ID"):
+        await client.update_option(bad_id, text="x")
+    with pytest.raises(ValueError, match="Poll ID"):
+        await client.delete_poll(bad_id)
+
+    mock_make_request.assert_not_called()

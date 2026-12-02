@@ -1,6 +1,6 @@
 # Polls App
 
-Access to the [Nextcloud Polls](https://github.com/nextcloud/polls) app: date polls (scheduling) and text polls. Read polls, options, results and comments; create and configure polls, add options, vote, comment, confirm an option, and close or reopen a poll.
+Access to the [Nextcloud Polls](https://github.com/nextcloud/polls) app: date polls (scheduling) and text polls. Read polls, options, results and comments; create and configure polls, add, move and delete options, vote, comment, confirm an option, close or reopen a poll, and delete a poll.
 
 Enable with `--enable-app polls`. Reading needs the `polls.read` scope, writing `polls.write`. The tools are hidden when the instance does not advertise the `polls` capability, i.e. when the app is not installed or not enabled for the user.
 
@@ -22,12 +22,15 @@ Enable with `--enable-app polls`. Reading needs the `polls.read` scope, writing 
 | `nc_polls_update_poll` | Change only the given settings: title, description, deadline (or remove it), "maybe" answers, access |
 | `nc_polls_add_date_option` | Add a date/time slot to a date poll, with `start` and either `end` or `duration_minutes`, or an all-day slot (`all_day`) |
 | `nc_polls_add_text_options` | Add one or more text answers to a text poll in one call |
+| `nc_polls_update_option` | Move a date option to a new slot (`start` plus `end` or `duration_minutes`, or `all_day`) or change a text option's `text`; the votes on it stay |
+| `nc_polls_delete_option` | Delete an option (date or text answer) from a poll; its votes go with it |
+| `nc_polls_delete_poll` | Permanently delete a poll with its options, votes and comments (owner or admin only) |
 | `nc_polls_vote` | Answer `yes`, `maybe` or `no` on an option; voting again replaces the earlier answer |
 | `nc_polls_add_comment` | Comment on a poll, optionally confidential (visible only to the owner and the author) |
 | `nc_polls_confirm_option` | Mark an option as the confirmed outcome, or withdraw that (`confirmed: false`) |
 | `nc_polls_close_poll` / `nc_polls_reopen_poll` | Close a poll for voting, or reopen it (reopening removes the deadline) |
 
-Deleting and archiving polls, options or comments, and sharing a poll (which notifies the invited people) are deliberately not exposed. A newly created `private` poll is therefore only visible to its owner until it is shared in the Polls app; an `open` poll is visible to every user of the instance.
+Archiving polls, deleting comments, and sharing a poll (which notifies the invited people) are deliberately not exposed. A newly created `private` poll is therefore only visible to its owner until it is shared in the Polls app; an `open` poll is visible to every user of the instance.
 
 ## Links
 
@@ -52,6 +55,9 @@ With `all_day: true`, `start` and the optional `end` are dates (`2026-10-30`, `e
 - Polls 9.3 accepts a `maybe` vote even when the poll does not allow it; the tool's check is the only one.
 - Closing a poll sets its deadline to the moment of closing; comments stay possible and confirmed options stay confirmed. Reopening removes the deadline entirely, the earlier one is lost.
 - Errors are classified by status and message, because Polls reports a missing poll as 400 "Poll not found" on some routes and as 404 with the text of a failed SQL query on others, and a refused action as 400 "denied …". The SQL text is dropped; other messages Polls gives are passed on, cut to 200 characters.
+
+- `nc_polls_update_option` sends the new start as a Unix `timestamp` plus `duration` seconds; Polls then writes the option text in UTC, whereas `nc_polls_add_date_option` keeps the poll's offset. The slot itself is the same. A slot another option of the poll already has is refused.
+- `nc_polls_delete_option` and `nc_polls_delete_poll` are irreversible from the tools. Polls may refuse `nc_polls_delete_poll` for a poll the user does not own; the error then says so.
 
 ## Results
 

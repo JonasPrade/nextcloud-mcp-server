@@ -1,9 +1,9 @@
 """MCP tools for the Nextcloud Polls app.
 
-Reading needs ``polls.read``; creating and configuring polls, adding options,
-voting, commenting, confirming an option and closing or reopening a poll need
-``polls.write``. Deleting, archiving and sharing are deliberately not exposed:
-the first two cannot be undone from here, and sharing notifies third parties.
+Reading needs ``polls.read``; creating and configuring polls, adding, moving and
+deleting options, voting, commenting, confirming an option, closing or reopening
+a poll and deleting a poll need ``polls.write``. Archiving and sharing are
+deliberately not exposed: sharing notifies third parties.
 
 Polls is inconsistent about failures: a missing poll is a 400 "Poll not
 found" on ``/poll/{id}`` but a 404 carrying the text of the failed SQL query on
@@ -39,6 +39,8 @@ from nextcloud_mcp_server.models.polls import (
     AddPollOptionsResponse,
     ConfirmPollOptionResponse,
     CreatePollResponse,
+    DeletePollOptionResponse,
+    DeletePollResponse,
     GetPollResponse,
     ListPollCommentsResponse,
     ListPollOptionsResponse,
@@ -50,6 +52,7 @@ from nextcloud_mcp_server.models.polls import (
     PollResultsResponse,
     PollSummary,
     PollType,
+    UpdatePollOptionResponse,
     UpdatePollResponse,
     VoteAnswer,
     VoteResponse,
@@ -225,6 +228,35 @@ def _find_option(
         if option.get("id") == option_id and not option.get("deleted"):
             return option
     raise ValueError(f"option {option_id} is not an option of poll {poll_id}")
+
+
+def _slot_from_args(
+    tz: ZoneInfo | timezone,
+    start: str,
+    end: str | None,
+    duration_minutes: int | None,
+    all_day: bool,
+) -> tuple[datetime, int, str | None]:
+    """Begin, length in seconds and ISO duration of a slot given as tool arguments.
+
+    Shared by adding and moving a date option, so both read ``start``, ``end``,
+    ``duration_minutes`` and ``all_day`` the same way.
+    """
+    if all_day:
+        begin, duration = _date_slot(start, end, tz)
+        # Hours, not days: Polls adds a D part in the start's fixed
+        # offset, which is an hour off across a DST switch.
+        return begin, duration, iso_duration(duration, use_days=False)
+    begin = parse_poll_datetime(start, tz).astimezone(tz)
+    if end is not None:
+        # Through timestamps: subtracting two datetimes that share
+        # a ZoneInfo ignores a DST switch between them.
+        duration = int(parse_poll_datetime(end, tz).timestamp() - begin.timestamp())
+    else:
+        duration = (duration_minutes or 0) * 60
+    if duration < 0:
+        raise ValueError("the slot ends before it starts")
+    return begin, duration, iso_duration(duration)
 
 
 def _config_changes(
@@ -572,24 +604,9 @@ def configure_polls_tools(mcp: MCPServer):
                     "poll is not a date poll, use nc_polls_add_text_options"
                 )
             tz = poll_timezone((poll.get("configuration") or {}).get("timezoneName"))
-            if all_day:
-                begin, duration = _date_slot(start, end, tz)
-                # Hours, not days: Polls adds a D part in the start's fixed
-                # offset, which is an hour off across a DST switch.
-                length = iso_duration(duration, use_days=False)
-            else:
-                begin = parse_poll_datetime(start, tz).astimezone(tz)
-                if end is not None:
-                    # Through timestamps: subtracting two datetimes that share
-                    # a ZoneInfo ignores a DST switch between them.
-                    duration = int(
-                        parse_poll_datetime(end, tz).timestamp() - begin.timestamp()
-                    )
-                else:
-                    duration = (duration_minutes or 0) * 60
-                if duration < 0:
-                    raise ValueError("the slot ends before it starts")
-                length = iso_duration(duration)
+            begin, duration, length = _slot_from_args(
+                tz, start, end, duration_minutes, all_day
+            )
             live = [o for o in before if not o.get("deleted")]
             # Checked here because Polls does not reliably dedupe: the version
             # installed in CI (Nextcloud 32-34) stores a second option for the
@@ -670,6 +687,152 @@ def configure_polls_tools(mcp: MCPServer):
         ]
         return AddPollOptionsResponse(
             poll_id=poll_id, timezone_name=str(tz), added=added
+        )
+
+    @mcp.tool(
+        title="Update Poll Option",
+        annotations=ToolAnnotations(idempotent_hint=True, open_world_hint=True),
+    )
+    @require_scopes("polls.write")
+    @with_links
+    @instrument_tool
+    async def nc_polls_update_option(
+        poll_id: int,
+        option_id: int,
+        ctx: Context,
+        start: str | None = None,
+        end: str | None = None,
+        duration_minutes: int | None = None,
+        all_day: bool = False,
+        text: str | None = None,
+    ) -> UpdatePollOptionResponse:
+        """Move or change an option of a poll, keeping the votes already cast on it.
+
+        For a date poll give the new slot (start, and end or duration_minutes).
+        For a text poll give the new text. Use this to reschedule a date instead
+        of deleting the option and adding a new one, which would lose its votes.
+
+        Args:
+            poll_id: The poll the option belongs to.
+            option_id: Option to change, from nc_polls_get_options.
+            start: Date polls: new start as ISO 8601, e.g. '2026-12-08T18:00'.
+                Without an offset it is read in the poll's timezone. With
+                all_day, a date such as '2026-12-08'.
+            end: Date polls: new end as ISO 8601, or with all_day the last day
+                (inclusive). Give end or duration_minutes, not both. With
+                neither, the slot is a point in time.
+            duration_minutes: Date polls: length of the slot in minutes. Not
+                with all_day.
+            all_day: True for a slot of whole days, as in nc_polls_add_date_option.
+            text: Text polls: the new answer text.
+
+        The response shows the option as stored, with an explicit offset. A slot
+        the poll already has under another option is refused.
+        """
+        client = await get_client(ctx)
+        with _polls_errors(f"updating option {option_id} of poll {poll_id}"):
+            poll, options, _ = await _poll_with_options(client, poll_id, votes=False)
+            _find_option(options, option_id, poll_id)
+            poll_type = poll.get("type", "")
+            tz = poll_timezone((poll.get("configuration") or {}).get("timezoneName"))
+            if poll_type == DATE_POLL:
+                if text is not None:
+                    raise ValueError("text applies to text polls, pass start instead")
+                if start is None:
+                    raise ValueError("pass start for the new slot")
+                if end is not None and duration_minutes is not None:
+                    raise ValueError("pass end or duration_minutes, not both")
+                if all_day and duration_minutes is not None:
+                    raise ValueError("duration_minutes does not apply to all_day")
+                begin, duration, _ = _slot_from_args(
+                    tz, start, end, duration_minutes, all_day
+                )
+                others = [
+                    o
+                    for o in options
+                    if not o.get("deleted") and o.get("id") != option_id
+                ]
+                clash = _same_slot(others, int(begin.timestamp()), duration)
+                if clash is not None:
+                    raise ValueError(
+                        f"the poll already has this slot as option {clash.get('id')}"
+                    )
+                updated = await client.polls.update_option(
+                    option_id, timestamp=int(begin.timestamp()), duration=duration
+                )
+            elif poll_type == TEXT_POLL:
+                if any(v is not None for v in (start, end, duration_minutes)):
+                    raise ValueError(
+                        "start, end and duration_minutes apply to date polls, "
+                        "pass text instead"
+                    )
+                if text is None or not text.strip() or "\n" in text or "\r" in text:
+                    raise ValueError("pass text, not empty and without a line break")
+                updated = await client.polls.update_option(option_id, text=text.strip())
+            else:
+                raise ValueError(f"unsupported poll type {poll_type!r}")
+        return UpdatePollOptionResponse(
+            poll_id=poll_id,
+            timezone_name=str(tz),
+            option=PollOption.from_api(updated, poll_type, tz),
+        )
+
+    @mcp.tool(
+        title="Delete Poll Option",
+        annotations=ToolAnnotations(
+            destructive_hint=True, idempotent_hint=True, open_world_hint=True
+        ),
+    )
+    @require_scopes("polls.write")
+    @with_links
+    @instrument_tool
+    async def nc_polls_delete_option(
+        poll_id: int, option_id: int, ctx: Context
+    ) -> DeletePollOptionResponse:
+        """Delete an option (a date or a text answer) from a poll.
+
+        The votes cast on the option go with it. To reschedule a date and keep
+        its votes, use nc_polls_update_option instead.
+
+        Args:
+            poll_id: The poll the option belongs to.
+            option_id: Option to delete, from nc_polls_get_options.
+        """
+        client = await get_client(ctx)
+        with _polls_errors(f"deleting option {option_id} of poll {poll_id}"):
+            poll, options, _ = await _poll_with_options(client, poll_id, votes=False)
+            option = _find_option(options, option_id, poll_id)
+            await client.polls.delete_option(option_id)
+        tz = poll_timezone((poll.get("configuration") or {}).get("timezoneName"))
+        return DeletePollOptionResponse(
+            poll_id=poll_id,
+            option=PollOption.from_api(option, poll.get("type", ""), tz),
+        )
+
+    @mcp.tool(
+        title="Delete Poll",
+        annotations=ToolAnnotations(
+            destructive_hint=True, idempotent_hint=True, open_world_hint=True
+        ),
+    )
+    @require_scopes("polls.write")
+    @instrument_tool
+    async def nc_polls_delete_poll(poll_id: int, ctx: Context) -> DeletePollResponse:
+        """Permanently delete a poll with all its options, votes and comments.
+
+        This cannot be undone from here. Only the poll's owner (or an admin) may
+        do it. To stop voting without losing anything, use nc_polls_close_poll.
+
+        Args:
+            poll_id: Poll to delete.
+        """
+        client = await get_client(ctx)
+        with _polls_errors(f"deleting poll {poll_id}"):
+            poll = await client.polls.get_poll(poll_id)
+            await client.polls.delete_poll(poll_id)
+        return DeletePollResponse(
+            poll_id=poll_id,
+            title=(poll.get("configuration") or {}).get("title", ""),
         )
 
     @mcp.tool(
