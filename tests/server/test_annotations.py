@@ -166,6 +166,7 @@ async def test_update_operations_not_idempotent(nc_mcp_client: ClientSession):
         "nc_shopping_list_update_list",
         "nc_shopping_list_update_item",
         "nc_polls_update_poll",
+        "nc_polls_update_option",
     }
 
     for tool in tools.tools:

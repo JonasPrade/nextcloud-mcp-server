@@ -45,11 +45,13 @@ from nextcloud_mcp_server.models.polls import (
     AddPollCommentResponse,
     AddPollOptionsResponse,
     ConfirmPollOptionResponse,
+    DeletePollOptionResponse,
     ListPollCommentsResponse,
     ListPollOptionsResponse,
     Poll,
     PollResultsResponse,
     PollSummary,
+    UpdatePollOptionResponse,
     VoteResponse,
 )
 from nextcloud_mcp_server.models.webdav import FileInfo
@@ -164,6 +166,8 @@ _URL_BUILDERS: dict[
     VoteResponse: _poll_response_url,
     AddPollCommentResponse: _poll_response_url,
     ConfirmPollOptionResponse: _poll_response_url,
+    UpdatePollOptionResponse: _poll_response_url,
+    DeletePollOptionResponse: _poll_response_url,
 }
 
 
