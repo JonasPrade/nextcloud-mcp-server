@@ -528,3 +528,29 @@ class PollPublicLinkResponse(BaseResponse):
     created: bool = Field(
         default=False, description="True if this call created the public link"
     )
+
+
+class UpdatePollOptionResponse(BaseResponse):
+    """Response model returned after moving or changing an option."""
+
+    poll_id: int = Field(description="Poll ID")
+    timezone_name: str = Field(
+        description="Timezone the option start/end times are expressed in"
+    )
+    option: PollOption = Field(description="The option after the change")
+    url: str | None = _url_field()
+
+
+class DeletePollOptionResponse(BaseResponse):
+    """Response model returned after deleting an option."""
+
+    poll_id: int = Field(description="Poll ID")
+    option: PollOption = Field(description="The option as it was before it was deleted")
+    url: str | None = _url_field()
+
+
+class DeletePollResponse(BaseResponse):
+    """Response model returned after deleting a poll."""
+
+    poll_id: int = Field(description="ID of the deleted poll")
+    title: str = Field(description="Title the poll had")

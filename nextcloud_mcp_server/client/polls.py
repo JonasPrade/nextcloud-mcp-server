@@ -2,9 +2,10 @@
 
 Covers the app's OCS API for reading polls, options, votes and comments, and
 for the writes a participant or organiser needs: creating and configuring a
-poll, adding options, voting, commenting, confirming an option, and closing or
-reopening a poll. Deleting, archiving and sharing with named people (which notifies third
-parties) are deliberately not wrapped; only the anonymous public link is.
+poll, adding, changing and deleting options, voting, commenting, confirming an
+option, closing or reopening a poll, and deleting a poll. Archiving and sharing
+with named people (which notifies third parties) are deliberately not wrapped;
+only the anonymous public link is.
 
 Field names follow the app's ``openapi.json``
 (https://github.com/nextcloud/polls/blob/main/openapi.json).
@@ -277,3 +278,40 @@ class PollsClient(BaseNextcloudClient):
         _validate_poll_id(poll_id)
         data = await self._ocs(f"/poll/{poll_id}/reopen", "PUT")
         return data["poll"]
+
+    async def update_option(
+        self,
+        option_id: int,
+        *,
+        timestamp: int | None = None,
+        duration: int | None = None,
+        text: str | None = None,
+    ) -> dict[str, Any]:
+        """Change an option's slot or text and return it; its votes stay.
+
+        ``timestamp`` (Unix start) and ``duration`` (seconds) address a date
+        option, ``text`` a text option. Only the given keys are sent.
+        """
+        _validate_id(option_id, "Option")
+        body: dict[str, Any] = {}
+        if timestamp is not None:
+            body["timestamp"] = timestamp
+        if duration is not None:
+            body["duration"] = duration
+        if text is not None:
+            body["text"] = text
+        if not body:
+            raise ValueError("nothing to change, pass a slot or a text")
+        data = await self._ocs(f"/option/{option_id}", "PUT", json=body)
+        return data["option"]
+
+    async def delete_option(self, option_id: int) -> dict[str, Any] | None:
+        """Delete an option together with its votes and return it."""
+        _validate_id(option_id, "Option")
+        data = await self._ocs(f"/option/{option_id}", "DELETE")
+        return data.get("option") if isinstance(data, dict) else None
+
+    async def delete_poll(self, poll_id: int) -> None:
+        """Delete a poll with its options, votes and comments."""
+        _validate_poll_id(poll_id)
+        await self._ocs(f"/poll/{poll_id}", "DELETE")

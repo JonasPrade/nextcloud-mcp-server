@@ -273,3 +273,52 @@ async def test_mcp_polls_write_round_trip(
     finally:
         if poll_id is not None:
             await _remove_poll(nc_client, poll_id)
+
+
+async def test_mcp_polls_move_and_delete_option_and_poll(
+    nc_mcp_client: ClientSession,
+    nc_client: NextcloudClient,
+    temporary_poll: dict[str, Any],
+):
+    """Move a slot (votes stay), delete another, then delete the whole poll."""
+    poll_id = temporary_poll["id"]
+    slot_a_id = temporary_poll["option_ids"][SLOT_A]
+    slot_b_id = temporary_poll["option_ids"][SLOT_B]
+
+    moved = _payload(
+        await nc_mcp_client.call_tool(
+            "nc_polls_update_option",
+            {
+                "poll_id": poll_id,
+                "option_id": slot_b_id,
+                "start": "2030-03-07T10:00:00+00:00",
+                "duration_minutes": 60,
+            },
+        )
+    )
+    assert moved["option"]["id"] == slot_b_id
+    stored = {o["id"]: o for o in await nc_client.polls.get_options(poll_id)}
+    assert stored[slot_b_id]["timestamp"] == SLOT_B + 2 * 86400
+    # The vote on the moved slot survives the move.
+    votes = await nc_client.polls.get_votes(poll_id)
+    assert [v["optionId"] for v in votes if v["answer"] == "yes"] == [slot_b_id]
+
+    deleted = _payload(
+        await nc_mcp_client.call_tool(
+            "nc_polls_delete_option", {"poll_id": poll_id, "option_id": slot_a_id}
+        )
+    )
+    assert deleted["option"]["id"] == slot_a_id
+    live = [
+        o["id"]
+        for o in await nc_client.polls.get_options(poll_id)
+        if not o.get("deleted")
+    ]
+    assert live == [slot_b_id]
+
+    gone = _payload(
+        await nc_mcp_client.call_tool("nc_polls_delete_poll", {"poll_id": poll_id})
+    )
+    assert gone["poll_id"] == poll_id
+    after = await nc_mcp_client.call_tool("nc_polls_get_poll", {"poll_id": poll_id})
+    assert after.is_error is True

@@ -920,19 +920,22 @@ WRITE_TOOLS = {
     "nc_polls_close_poll": True,
     "nc_polls_reopen_poll": True,
     "nc_polls_create_public_link": True,
+    "nc_polls_update_option": True,
+    "nc_polls_delete_option": True,
+    "nc_polls_delete_poll": True,
 }
 
 
 def test_tool_set_and_annotations(polls_tools):
     """Read tools are read-only; write tools are non-destructive, with the
-    idempotency ADR-017 asks for. Nothing deletes."""
+    idempotency ADR-017 asks for. Only the delete tools are destructive."""
     tools = {t.name: t for t in polls_tools.list_tools()}
 
     assert set(tools) == READ_TOOLS | set(WRITE_TOOLS)
     for name, tool in tools.items():
         assert tool.title
         assert tool.annotations.open_world_hint is True
-        assert tool.annotations.destructive_hint is not True
+        assert (tool.annotations.destructive_hint is True) is ("delete" in name)
         if name in READ_TOOLS:
             assert tool.annotations.read_only_hint is True
         else:
@@ -996,3 +999,183 @@ async def test_create_public_link_creates_when_missing(
     assert result.created is True
     assert result.public_url == PUBLIC_SHARE["URL"]
     stub_client.polls.create_public_share.assert_awaited_once_with(7)
+
+
+# --- update / delete option, delete poll ---
+
+
+async def test_update_option_moves_the_slot_and_keeps_the_option(
+    polls_tools, stub_client, mocker
+):
+    """The new slot goes out as Unix start and seconds; the answer shows it local."""
+    stub_client.polls.update_option = mocker.AsyncMock(
+        return_value=_option(1, SLOT_WINTER, 1, duration=5400)
+    )
+
+    result = await _call(
+        polls_tools,
+        mocker,
+        "nc_polls_update_option",
+        poll_id=7,
+        option_id=1,
+        start="2026-10-27T18:00",
+        duration_minutes=90,
+    )
+
+    stub_client.polls.update_option.assert_awaited_once_with(
+        1, timestamp=SLOT_WINTER, duration=5400
+    )
+    assert result.option.id == 1
+    assert result.option.start.isoformat() == "2026-10-27T18:00:00+01:00"
+    assert result.timezone_name == "Europe/Berlin"
+
+
+async def test_update_option_may_keep_its_own_slot(polls_tools, stub_client, mocker):
+    """Resending an option's current slot is not a clash with itself."""
+    stub_client.polls.update_option = mocker.AsyncMock(
+        return_value=_option(1, SLOT_SUMMER, 1)
+    )
+
+    await _call(
+        polls_tools,
+        mocker,
+        "nc_polls_update_option",
+        poll_id=7,
+        option_id=1,
+        start="2026-10-20T18:00",
+        duration_minutes=120,
+    )
+
+    stub_client.polls.update_option.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        (
+            {"option_id": 1, "start": "2026-10-27T18:00", "duration_minutes": 120},
+            "already has this slot as option 2",
+        ),
+        ({"option_id": 1}, "pass start"),
+        ({"option_id": 1, "start": "2026-10-27T18:00", "text": "x"}, "text applies"),
+        (
+            {
+                "option_id": 1,
+                "start": "2026-10-27T18:00",
+                "end": "2026-10-27T19:00",
+                "duration_minutes": 60,
+            },
+            "end or duration_minutes",
+        ),
+        ({"option_id": 99, "start": "2026-10-27T18:00"}, "not an option of poll 7"),
+        # Option 3 is deleted: it is not an option any more.
+        ({"option_id": 3, "start": "2026-10-27T18:00"}, "not an option of poll 7"),
+    ],
+)
+async def test_update_option_refuses_before_writing(
+    polls_tools, stub_client, mocker, kwargs, message
+):
+    """A clash, a missing argument or an unknown option never reaches Polls."""
+    stub_client.polls.get_options.return_value = [
+        _option(1, SLOT_SUMMER, 1),
+        _option(2, SLOT_WINTER, 2, duration=7200),
+        _option(3, SLOT_WINTER + 86400, 3, deleted=1790000000),
+    ]
+    stub_client.polls.update_option = mocker.AsyncMock()
+
+    with pytest.raises(MCPError, match=message):
+        await _call(polls_tools, mocker, "nc_polls_update_option", poll_id=7, **kwargs)
+
+    stub_client.polls.update_option.assert_not_called()
+
+
+async def test_update_text_option(polls_tools, stub_client, mocker):
+    """On a text poll the new text is sent, trimmed, and no slot is."""
+    stub_client.polls.get_poll_details.return_value = {"poll": TEXT_POLL_FIXTURE}
+    stub_client.polls.get_options.return_value = [
+        {**_option(4, 0, 1), "text": "Rathaus"}
+    ]
+    stub_client.polls.update_option = mocker.AsyncMock(
+        return_value={**_option(4, 0, 1), "text": "Bahnhof"}
+    )
+
+    result = await _call(
+        polls_tools,
+        mocker,
+        "nc_polls_update_option",
+        poll_id=8,
+        option_id=4,
+        text="  Bahnhof ",
+    )
+
+    stub_client.polls.update_option.assert_awaited_once_with(4, text="Bahnhof")
+    assert result.option.text == "Bahnhof"
+
+
+async def test_update_text_option_refuses_a_slot(polls_tools, stub_client, mocker):
+    stub_client.polls.get_poll_details.return_value = {"poll": TEXT_POLL_FIXTURE}
+    stub_client.polls.get_options.return_value = [_option(4, 0, 1)]
+    stub_client.polls.update_option = mocker.AsyncMock()
+
+    with pytest.raises(MCPError, match="apply to date polls"):
+        await _call(
+            polls_tools,
+            mocker,
+            "nc_polls_update_option",
+            poll_id=8,
+            option_id=4,
+            start="2026-10-27T18:00",
+        )
+
+    stub_client.polls.update_option.assert_not_called()
+
+
+async def test_delete_option_returns_what_was_deleted(polls_tools, stub_client, mocker):
+    stub_client.polls.delete_option = mocker.AsyncMock(return_value=None)
+
+    result = await _call(
+        polls_tools, mocker, "nc_polls_delete_option", poll_id=7, option_id=2
+    )
+
+    stub_client.polls.delete_option.assert_awaited_once_with(2)
+    assert result.option.id == 2
+    assert result.option.start.isoformat() == "2026-10-27T18:00:00+01:00"
+
+
+@pytest.mark.parametrize("option_id", [99, 3])
+async def test_delete_option_checks_the_option_belongs_to_the_poll(
+    polls_tools, stub_client, mocker, option_id
+):
+    """An unknown or already deleted option is refused without a DELETE."""
+    stub_client.polls.delete_option = mocker.AsyncMock()
+
+    with pytest.raises(MCPError, match="not an option of poll 7"):
+        await _call(
+            polls_tools,
+            mocker,
+            "nc_polls_delete_option",
+            poll_id=7,
+            option_id=option_id,
+        )
+
+    stub_client.polls.delete_option.assert_not_called()
+
+
+async def test_delete_poll_names_the_deleted_poll(polls_tools, stub_client, mocker):
+    stub_client.polls.delete_poll = mocker.AsyncMock(return_value=None)
+
+    result = await _call(polls_tools, mocker, "nc_polls_delete_poll", poll_id=7)
+
+    stub_client.polls.delete_poll.assert_awaited_once_with(7)
+    assert result.poll_id == 7
+    assert result.title == "Vorstandssitzung"
+
+
+async def test_delete_poll_failure_reaches_the_model(polls_tools, stub_client, mocker):
+    """A refused delete (Polls: 400 "denied") becomes a clear MCPError."""
+    stub_client.polls.delete_poll = mocker.AsyncMock(
+        side_effect=_http_error(400, "denied permission delete")
+    )
+
+    with pytest.raises(MCPError, match="not allowed"):
+        await _call(polls_tools, mocker, "nc_polls_delete_poll", poll_id=7)
