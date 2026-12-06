@@ -907,6 +907,7 @@ READ_TOOLS = {
     "nc_polls_get_options",
     "nc_polls_get_results",
     "nc_polls_get_comments",
+    "nc_polls_get_public_link",
 }
 WRITE_TOOLS = {
     "nc_polls_create_poll": False,
@@ -918,6 +919,7 @@ WRITE_TOOLS = {
     "nc_polls_confirm_option": True,
     "nc_polls_close_poll": True,
     "nc_polls_reopen_poll": True,
+    "nc_polls_create_public_link": True,
     "nc_polls_update_option": True,
     "nc_polls_delete_option": True,
     "nc_polls_delete_poll": True,
@@ -939,6 +941,64 @@ def test_tool_set_and_annotations(polls_tools):
         else:
             assert tool.annotations.read_only_hint is not True
             assert tool.annotations.idempotent_hint is WRITE_TOOLS[name], name
+
+
+PUBLIC_SHARE = {
+    "id": 5,
+    "type": "public",
+    "token": "tok123",
+    "URL": "https://nc.example.com/index.php/apps/polls/s/tok123",
+    "deleted": False,
+}
+
+
+async def test_get_public_link_returns_existing(polls_tools, stub_client, mocker):
+    stub_client.polls.get_public_share = mocker.AsyncMock(return_value=PUBLIC_SHARE)
+
+    result = await _call(polls_tools, mocker, "nc_polls_get_public_link", poll_id=7)
+
+    assert result.public_url == PUBLIC_SHARE["URL"]
+    assert result.token == "tok123"
+    assert result.created is False
+
+
+async def test_get_public_link_without_share_creates_nothing(
+    polls_tools, stub_client, mocker
+):
+    stub_client.polls.get_public_share = mocker.AsyncMock(return_value=None)
+    stub_client.polls.create_public_share = mocker.AsyncMock()
+
+    result = await _call(polls_tools, mocker, "nc_polls_get_public_link", poll_id=7)
+
+    assert result.public_url is None
+    stub_client.polls.create_public_share.assert_not_awaited()
+
+
+async def test_create_public_link_reuses_existing_share(
+    polls_tools, stub_client, mocker
+):
+    """No second public share is created when one exists."""
+    stub_client.polls.get_public_share = mocker.AsyncMock(return_value=PUBLIC_SHARE)
+    stub_client.polls.create_public_share = mocker.AsyncMock()
+
+    result = await _call(polls_tools, mocker, "nc_polls_create_public_link", poll_id=7)
+
+    assert result.public_url == PUBLIC_SHARE["URL"]
+    assert result.created is False
+    stub_client.polls.create_public_share.assert_not_awaited()
+
+
+async def test_create_public_link_creates_when_missing(
+    polls_tools, stub_client, mocker
+):
+    stub_client.polls.get_public_share = mocker.AsyncMock(return_value=None)
+    stub_client.polls.create_public_share = mocker.AsyncMock(return_value=PUBLIC_SHARE)
+
+    result = await _call(polls_tools, mocker, "nc_polls_create_public_link", poll_id=7)
+
+    assert result.created is True
+    assert result.public_url == PUBLIC_SHARE["URL"]
+    stub_client.polls.create_public_share.assert_awaited_once_with(7)
 
 
 # --- update / delete option, delete poll ---

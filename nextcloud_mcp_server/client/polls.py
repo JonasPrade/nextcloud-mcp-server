@@ -4,7 +4,8 @@ Covers the app's OCS API for reading polls, options, votes and comments, and
 for the writes a participant or organiser needs: creating and configuring a
 poll, adding, changing and deleting options, voting, commenting, confirming an
 option, closing or reopening a poll, and deleting a poll. Archiving and sharing
-(which notifies third parties) are deliberately not wrapped.
+with named people (which notifies third parties) are deliberately not wrapped;
+only the anonymous public link is.
 
 Field names follow the app's ``openapi.json``
 (https://github.com/nextcloud/polls/blob/main/openapi.json).
@@ -138,6 +139,29 @@ class PollsClient(BaseNextcloudClient):
         _validate_poll_id(poll_id)
         data = await self._ocs(f"/poll/{poll_id}/comments")
         return data.get("comments") or []
+
+    async def get_shares(self, poll_id: int) -> list[dict[str, Any]]:
+        """Get the shares of a poll (owner/admin only)."""
+        _validate_poll_id(poll_id)
+        data = await self._ocs(f"/poll/{poll_id}/shares")
+        return data.get("shares") or []
+
+    async def get_public_share(self, poll_id: int) -> dict[str, Any] | None:
+        """Get the poll's anonymous public share, ``None`` if it has none."""
+        for share in await self.get_shares(poll_id):
+            if share.get("type") == "public" and not share.get("deleted"):
+                return share
+        return None
+
+    async def create_public_share(self, poll_id: int) -> dict[str, Any]:
+        """Create an anonymous public share of a poll and return it.
+
+        Unlike a personal share this notifies nobody; it only makes the poll
+        reachable for anyone holding the returned ``URL``.
+        """
+        _validate_poll_id(poll_id)
+        data = await self._ocs(f"/poll/{poll_id}/share/public", "POST")
+        return data["share"]
 
     # --- Writes ---
 

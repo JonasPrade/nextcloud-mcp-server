@@ -53,7 +53,9 @@ from .notes import (
 
 # Sharing models
 from .sharing import (
+    ListPublicLinksResponse,
     PublicDownloadLinkResponse,
+    PublicLink,
     ShareType,
 )
 
@@ -134,7 +136,9 @@ __all__ = [
     "CreateAddressBookResponse",
     "DeleteAddressBookResponse",
     # Sharing models
+    "ListPublicLinksResponse",
     "PublicDownloadLinkResponse",
+    "PublicLink",
     "ShareType",
     # Tables models
     "Table",

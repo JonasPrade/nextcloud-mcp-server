@@ -2,8 +2,10 @@
 
 Reading needs ``polls.read``; creating and configuring polls, adding, moving and
 deleting options, voting, commenting, confirming an option, closing or reopening
-a poll and deleting a poll need ``polls.write``. Archiving and sharing are
-deliberately not exposed: sharing notifies third parties.
+a poll and deleting a poll need ``polls.write``. Archiving and sharing with named
+people are deliberately not exposed: sharing notifies third parties. Only the
+anonymous public link is: reading it needs ``polls.read``, creating it
+``polls.write``.
 
 Polls is inconsistent about failures: a missing poll is a 400 "Poll not
 found" on ``/poll/{id}`` but a 404 carrying the text of the failed SQL query on
@@ -49,6 +51,7 @@ from nextcloud_mcp_server.models.polls import (
     PollAccess,
     PollComment,
     PollOption,
+    PollPublicLinkResponse,
     PollResultsResponse,
     PollSummary,
     PollType,
@@ -71,6 +74,20 @@ _COMMENT_MAX_LENGTH = 4000
 
 #: Server messages longer than this are cut before they reach the model.
 _SERVER_MESSAGE_MAX_LENGTH = 200
+
+
+def _public_link_response(
+    poll_id: int, share: dict[str, Any] | None, *, created: bool
+) -> PollPublicLinkResponse:
+    """Map a Polls share payload (``URL``/``token``) onto the response."""
+    if share is None:
+        return PollPublicLinkResponse(poll_id=poll_id)
+    return PollPublicLinkResponse(
+        poll_id=poll_id,
+        public_url=share.get("URL") or None,
+        token=share.get("token"),
+        created=created,
+    )
 
 
 def _server_message(response: Response) -> str | None:
@@ -395,6 +412,50 @@ def configure_polls_tools(mcp: MCPServer):
             results=results,
             total=len(results),
         )
+
+    @mcp.tool(
+        title="Get Poll Public Link",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
+    )
+    @require_scopes("polls.read")
+    @instrument_tool
+    async def nc_polls_get_public_link(
+        poll_id: int, ctx: Context
+    ) -> PollPublicLinkResponse:
+        """Get the public link of a poll: the URL anyone can open to vote
+        without a Nextcloud account. Only the poll owner can see it.
+
+        ``public_url`` is None when the poll has no public link yet. Create one
+        with nc_polls_create_public_link.
+        """
+        client = await get_client(ctx)
+        with _polls_errors(f"getting the public link of poll {poll_id}"):
+            share = await client.polls.get_public_share(poll_id)
+        return _public_link_response(poll_id, share, created=False)
+
+    @mcp.tool(
+        title="Create Poll Public Link",
+        annotations=ToolAnnotations(idempotent_hint=True, open_world_hint=True),
+    )
+    @require_scopes("polls.write")
+    @instrument_tool
+    async def nc_polls_create_public_link(
+        poll_id: int, ctx: Context
+    ) -> PollPublicLinkResponse:
+        """Create the public link of a poll, or return the existing one.
+
+        Anyone who gets the URL can open the poll and vote without a Nextcloud
+        account, so only call this when the user asked for a link. It notifies
+        nobody, passing the URL on is up to the caller. Revoking the link is
+        done in the Polls app.
+        """
+        client = await get_client(ctx)
+        with _polls_errors(f"creating the public link of poll {poll_id}"):
+            share = await client.polls.get_public_share(poll_id)
+            created = share is None
+            if share is None:
+                share = await client.polls.create_public_share(poll_id)
+        return _public_link_response(poll_id, share, created=created)
 
     @mcp.tool(
         title="Get Poll Comments",
